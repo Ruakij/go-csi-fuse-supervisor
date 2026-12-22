@@ -376,6 +376,33 @@ func TestReplaceInSetsNosuidNodev(t *testing.T) {
 	}
 }
 
+// A symlink anywhere in the source would pick what is mounted into the daemon.
+func TestReplaceInRefusesASymlinkInTheSource(t *testing.T) {
+	tmp := t.TempDir()
+	real := filepath.Join(tmp, "real")
+	hostTmpfs(t, filepath.Join(real, "sub"), "secret")
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	direct := filepath.Join(tmp, "direct")
+	if err := os.Symlink(filepath.Join(real, "sub"), direct); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(tmp, "dir")
+	hostTmpfs(t, dir, "old")
+	pid := startNS(t, "plain", dir+"="+dir)
+
+	for _, source := range []string{direct, filepath.Join(link, "sub")} {
+		if err := ReplaceIn(nsOf(t, pid), source, dir, true); !errors.Is(err, unix.ELOOP) {
+			t.Errorf("ReplaceIn from %s = %v, want ELOOP", source, err)
+		}
+		if _, err := os.Stat(inNS(pid, filepath.Join(dir, "old"))); err != nil {
+			t.Errorf("the mount at the target after the refusal: %v", err)
+		}
+	}
+}
+
 func TestReplaceInRefusals(t *testing.T) {
 	tmp := t.TempDir()
 	fresh := filepath.Join(tmp, "fresh")

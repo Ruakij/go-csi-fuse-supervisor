@@ -106,7 +106,8 @@ func Bind(source, target string, readOnly bool) error { return bind(source, targ
 // the old mount is already detached and the error says so. The clone is nosuid
 // and nodev, writable or not.
 //
-// The paths must be absolute, and target clean and not "/". target is resolved
+// The paths must be absolute, and target clean and not "/". source must not
+// contain a symlink in any component. target is resolved
 // from the root of the mount namespace, not from the root of a process in it,
 // which differs for a chroot. The clone is private, but attaching it and
 // detaching the old mount happen in the mount that contains target, and

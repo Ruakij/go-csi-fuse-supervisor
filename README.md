@@ -76,6 +76,7 @@ Looking at and changing mounts.
   inside the mount namespace `ns` (an open `/proc/<pid>/ns/mnt`) with a clone of
   the host path `source`, `nosuid` and `nodev`, and leaves the process and every
   other mount alone.
+  `source` is absolute and contains no symlink.
   `target` is an absolute, clean path other than `/`, resolved from the root of
   the mount namespace, not from the root of a process. The mount that holds
   `target` must be private or slave: under a shared mount the clone would

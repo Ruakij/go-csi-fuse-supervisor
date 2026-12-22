@@ -32,9 +32,9 @@ func replaceIn(ns *os.File, source, target string, readOnly bool) error {
 	if readOnly {
 		attr.Attr_set |= unix.MOUNT_ATTR_RDONLY
 	}
-	fd, err := cloneTree(source, attr)
+	fd, err := cloneTreeNoSymlinks(source, attr)
 	if err != nil {
-		return err
+		return fmt.Errorf("replace %s with %s: %w", target, source, err)
 	}
 	defer unix.Close(fd)
 
@@ -56,6 +56,18 @@ func replaceIn(ns *os.File, source, target string, readOnly bool) error {
 		return fmt.Errorf("replace %s with %s in the mount namespace %s: %w", target, source, ns.Name(), err)
 	}
 	return nil
+}
+
+// cloneTreeNoSymlinks is cloneTree for a source that must not contain a symlink,
+// which would otherwise decide what gets mounted into the other namespace.
+func cloneTreeNoSymlinks(source string, attr unix.MountAttr) (int, error) {
+	src, err := unix.Openat2(unix.AT_FDCWD, source, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS})
+	if err != nil {
+		return -1, fmt.Errorf("open %s: %w", source, err)
+	}
+	defer unix.Close(src)
+	// The link of /proc leads to what was opened, whatever is at source by now.
+	return cloneTree(fmt.Sprintf("/proc/self/fd/%d", src), attr)
 }
 
 // inMountNS runs f on a thread of its own in the mount namespace ns refers to.
