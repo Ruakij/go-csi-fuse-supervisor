@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -255,4 +256,49 @@ func TestStartTimeoutCoversTheScope(t *testing.T) {
 		t.Fatalf("err = %v, want a timeout", err)
 	}
 	waitProcessGone(t, cmd)
+}
+
+// Wait lasts until every holder of an output pipe closed it, which a child of the
+// daemon may never do.
+func TestExitIsSeenWhileAChildHoldsTheOutput(t *testing.T) {
+	cmd := sh(`sleep 300 & sleep 0.3; exit 0`, "unused")
+	cmd.Stdout = &bytes.Buffer{}
+	exits := make(chan error, 1)
+	d, err := Start(context.Background(), Config{
+		Cmd: cmd, MountPoint: "/unused", Ready: func(string) bool { return true },
+		OnExit: func(err error) { exits <- err },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-d.Pid(), syscall.SIGKILL) })
+	waitClosed(t, d.Exited())
+	if err := <-exits; err != nil {
+		t.Errorf("OnExit err = %v, want nil for a daemon that exited with 0", err)
+	}
+}
+
+// WaitDelay also limits how long a daemon may take to exit after Cancel, so a
+// default would kill one that is still shutting down.
+func TestGracefulCancelIsNotCutShort(t *testing.T) {
+	dir := t.TempDir()
+	trapped, flushed := filepath.Join(dir, "trapped"), filepath.Join(dir, "flushed")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c",
+		`trap 'sleep 2; : >"$1"; exit 0' TERM; : >"$0"; while :; do sleep 0.1; done`, trapped, flushed)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	d, err := Start(context.Background(), Config{
+		Cmd: cmd, MountPoint: "/unused",
+		Ready: func(string) bool { _, err := os.Stat(trapped); return err == nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-d.Pid(), syscall.SIGKILL) })
+	cancel()
+	waitClosed(t, d.Exited())
+	if _, err := os.Stat(flushed); err != nil {
+		t.Errorf("daemon was killed while it shut down: %v", err)
+	}
 }

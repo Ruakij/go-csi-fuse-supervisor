@@ -29,6 +29,15 @@ type Config struct {
 	// runtime reports a container as exited only after every holder of its stdio
 	// closed it, so the pod of the driver would not terminate. Left nil, the
 	// streams are /dev/null; a log file is the way to keep the output.
+	//
+	// Stdout or Stderr that are not an [os.File] are copied through a pipe. Start
+	// sets WaitDelay to one second unless it or Cancel is set: the pipes are
+	// closed that long after the daemon exited, what is written to them later is
+	// lost, and OnExit still gets nil for a daemon that exited successfully.
+	// WaitDelay also limits how long a daemon may take to exit after Cancel before
+	// it is killed, so a caller with a Cancel, which [exec.CommandContext] always
+	// sets, sets WaitDelay itself. Without it, a child that holds a pipe hides
+	// that the daemon exited.
 	Cmd *exec.Cmd
 	// MountPoint is where the daemon mounts.
 	MountPoint string
@@ -66,6 +75,10 @@ func (d *Daemon) Pid() int { return d.pid }
 
 // Exited is closed when the daemon has exited and was reaped.
 func (d *Daemon) Exited() <-chan struct{} { return d.exited }
+
+// outputDelay is the default [exec.Cmd.WaitDelay] of a daemon: a child that holds
+// an output pipe would otherwise hide that the daemon exited.
+const outputDelay = time.Second
 
 // Start starts the daemon and returns once it is ready: the process is in its
 // scope, if there is one, and Ready reports true for the mount point. When it
@@ -108,6 +121,10 @@ func Start(ctx context.Context, cfg Config) (*Daemon, error) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setsid = true
+	// With a Cancel, the delay would also cut a graceful stop short.
+	if cmd.WaitDelay == 0 && cmd.Cancel == nil {
+		cmd.WaitDelay = outputDelay
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", cmd.Path, err)
 	}
@@ -122,6 +139,10 @@ func Start(ctx context.Context, cfg Config) (*Daemon, error) {
 	go func() {
 		<-adopted
 		waitErr = cmd.Wait()
+		// Only returned for a daemon that exited successfully.
+		if errors.Is(waitErr, exec.ErrWaitDelay) {
+			waitErr = nil
+		}
 		close(d.exited)
 		if <-succeeded && cfg.OnExit != nil {
 			cfg.OnExit(waitErr)

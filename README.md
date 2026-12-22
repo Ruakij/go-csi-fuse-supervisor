@@ -122,7 +122,12 @@ the driver restarts, and the next write of the daemon fails with `EPIPE` or
 kills it with `SIGPIPE`. The stderr of the driver is held open by the daemon, and
 a container runtime reports a container as exited only after everyone closed its
 stdio, so the pod of the driver would not terminate. Left unset, the streams are
-`/dev/null`; a log file keeps the output.
+`/dev/null`; a log file keeps the output. Output that goes through a pipe, as
+for any writer that is not a file, is cut off one second after the daemon exited,
+so a child of the daemon cannot hide the exit. `Cmd.WaitDelay` overrides that
+time. A command with a `Cancel`, as every `exec.CommandContext` has, gets no
+default, because the delay also limits how long `Cancel` has before the daemon is
+killed.
 
 A daemon that is given up on is killed with its process group. Unless
 `Config.Ready` is set, the daemon is ready when its mount point is a live FUSE
