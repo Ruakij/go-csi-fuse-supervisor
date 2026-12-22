@@ -8,6 +8,8 @@ import (
 
 	systemd "github.com/coreos/go-systemd/v22/dbus"
 	godbus "github.com/godbus/dbus/v5"
+
+	"github.com/Ruakij/go-csi-fuse-supervisor/internal/systemdconn"
 )
 
 // Adopt moves the running process pid into the scope for id, like
@@ -49,7 +51,7 @@ func (m *Manager) Adopt(ctx context.Context, id string, pid int) error {
 		list = append(list, systemd.Property{Name: k, Value: godbus.MakeVariant(v)})
 	}
 
-	conn, err := systemd.NewSystemdConnectionContext(ctx)
+	conn, err := systemdconn.Connect(ctx)
 	if err != nil {
 		return fmt.Errorf("connect to host systemd: %w", err)
 	}
@@ -59,29 +61,52 @@ func (m *Manager) Adopt(ctx context.Context, id string, pid int) error {
 	if _, err := conn.StartTransientUnitContext(ctx, unit, "replace", list, done); err != nil {
 		return fmt.Errorf("start scope %s: %w", unit, err)
 	}
-	select {
-	case result := <-done:
-		if result != "done" {
-			return fmt.Errorf("start scope %s: %s", unit, result)
-		}
-		return nil
-	case <-ctx.Done():
+	result, err := waitJob(ctx, conn, done)
+	switch {
+	case ctx.Err() != nil:
 		select {
 		case <-done:
 		case <-time.After(adoptSettle):
 		}
 		return ctx.Err()
+	case err != nil:
+		return fmt.Errorf("start scope %s: %w", unit, err)
+	case result != "done":
+		return fmt.Errorf("start scope %s: %s", unit, result)
 	}
+	return nil
 }
 
 // adoptSettle is how long Adopt waits for systemd to finish a scope it queued
 // after the context ended.
 const adoptSettle = 5 * time.Second
 
+// waitJob returns the result of a queued job. systemd reports it on conn only, so
+// it never arrives once the connection is lost.
+func waitJob(ctx context.Context, conn *systemd.Conn, done <-chan string) (string, error) {
+	alive := time.NewTicker(time.Second)
+	defer alive.Stop()
+	for {
+		select {
+		case result := <-done:
+			return result, nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-alive.C:
+			// A result that arrived before the connection closed still counts.
+			if len(done) == 0 && !conn.Connected() {
+				return "", errors.New("connection to systemd lost")
+			}
+		}
+	}
+}
+
 // Stop asks systemd to stop the scope for id, which kills what is left in it, and
 // returns when the stop is done, so that a daemon for the same id can be adopted
 // right after. A scope that is not there is not an error; usually the daemon
-// has exited and the scope is gone already. If ctx ends first, Stop returns its error.
+// has exited and the scope is gone already. If ctx ends first, Stop returns its
+// error. It also returns an error when the connection to systemd is lost before
+// the outcome arrived.
 //
 // Stop does nothing unless the manager is [Manager.Available].
 func (m *Manager) Stop(ctx context.Context, id string) error {
@@ -92,7 +117,7 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	conn, err := systemd.NewSystemdConnectionContext(ctx)
+	conn, err := systemdconn.Connect(ctx)
 	if err != nil {
 		return fmt.Errorf("connect to host systemd to stop %s: %w", unit, err)
 	}
@@ -105,15 +130,14 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 		}
 		return fmt.Errorf("stop scope %s: %w", unit, err)
 	}
-	select {
-	case result := <-done:
-		if result != "done" {
-			return fmt.Errorf("stop scope %s: %s", unit, result)
-		}
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("wait for scope %s to stop: %w", unit, ctx.Err())
+	result, err := waitJob(ctx, conn, done)
+	if err != nil {
+		return fmt.Errorf("wait for scope %s to stop: %w", unit, err)
 	}
+	if result != "done" {
+		return fmt.Errorf("stop scope %s: %s", unit, result)
+	}
+	return nil
 }
 
 // Watch calls onStop with the name of a scope of this manager when it leaves the
@@ -132,7 +156,7 @@ func (m *Manager) Watch(ctx context.Context, onStop func(unit string)) error {
 	if !m.available {
 		return nil
 	}
-	conn, err := systemd.NewSystemdConnectionContext(ctx)
+	conn, err := systemdconn.Connect(ctx)
 	if err != nil {
 		return err
 	}

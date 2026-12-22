@@ -15,7 +15,7 @@ import (
 	"fmt"
 	"strings"
 
-	systemd "github.com/coreos/go-systemd/v22/dbus"
+	"github.com/Ruakij/go-csi-fuse-supervisor/internal/systemdconn"
 )
 
 // Lifetime selects where daemons live.
@@ -124,7 +124,7 @@ func newManager(ctx context.Context, cfg Config, probe func(context.Context) err
 }
 
 func probe(ctx context.Context) error {
-	conn, err := systemd.NewSystemdConnectionContext(ctx)
+	conn, err := systemdconn.Connect(ctx)
 	if err != nil {
 		return err
 	}
