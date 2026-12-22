@@ -38,8 +38,9 @@ type Config struct {
 	// that mounts something other than a FUSE file system, or does more before it
 	// serves, supplies its own check.
 	Ready func(mountPoint string) bool
-	// Timeout is how long the move into the scope, and then the daemon becoming
-	// ready, may each take. Zero or less: no limit other than the context.
+	// Timeout is how long each step of Start may take: the stat of the mount point
+	// for the default Ready, the move into the scope, and the daemon becoming
+	// ready. Zero or less: no limit other than the context.
 	Timeout time.Duration
 	// Scope, if set, moves the daemon into the scope for ID. Without it, or when
 	// the manager is not [scope.Manager.Available], the daemon stays in the
@@ -90,7 +91,16 @@ func Start(ctx context.Context, cfg Config) (*Daemon, error) {
 
 	ready := cfg.Ready
 	if ready == nil {
-		ready = newMountReady(cfg.MountPoint, fusemount.IsFUSE)
+		// A stat of a hung mount blocks, and nothing cancels it.
+		stated := make(chan func(string) bool, 1)
+		go func() { stated <- newMountReady(cfg.MountPoint, fusemount.IsFUSE) }()
+		statCtx, cancel := withTimeout(ctx, cfg.Timeout)
+		defer cancel()
+		select {
+		case ready = <-stated:
+		case <-statCtx.Done():
+			return nil, fmt.Errorf("stat %s: %w", cfg.MountPoint, statCtx.Err())
+		}
 	}
 
 	cmd := cfg.Cmd

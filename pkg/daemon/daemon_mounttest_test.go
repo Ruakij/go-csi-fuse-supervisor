@@ -4,6 +4,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,5 +99,41 @@ func TestStartIntoASystemdScope(t *testing.T) {
 	case <-d.Exited():
 		t.Fatal("the daemon exited with the context")
 	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// A stat on a mount that never answers, such as one a stuck daemon left at the
+// mount point, blocks, and Start has to give up on it.
+func TestStartGivesUpOnAHungMountPoint(t *testing.T) {
+	mp := t.TempDir()
+	fd, err := unix.Open("/dev/fuse", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Sprintf("fd=%d,rootmode=40000,user_id=0,group_id=0", fd)
+	if err := unix.Mount("hung", mp, "fuse", 0, data); err != nil {
+		t.Fatalf("mount fuse at %s: %v", mp, err)
+	}
+	t.Cleanup(func() {
+		_ = unix.Close(fd) // aborts the connection, which ends the blocked stat
+		_ = unix.Unmount(mp, unix.MNT_DETACH)
+	})
+
+	cmd := exec.Command("sleep", "300")
+	done := make(chan error, 1)
+	go func() {
+		_, err := Start(context.Background(), Config{Cmd: cmd, MountPoint: mp, Timeout: time.Second})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Start = %v, want a timeout", err)
+		}
+		if cmd.Process != nil {
+			t.Error("the daemon was started")
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("Start with a timeout of 1s still blocked after 10s")
 	}
 }
