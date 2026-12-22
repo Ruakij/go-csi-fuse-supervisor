@@ -51,23 +51,32 @@ func (m *Manager) Adopt(ctx context.Context, id string, pid int) error {
 		list = append(list, systemd.Property{Name: k, Value: godbus.MakeVariant(v)})
 	}
 
-	conn, err := systemdconn.Connect(ctx)
+	// The connection closes with its context, and the outcome has to arrive on it
+	// while Adopt settles after ctx ended.
+	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	// Nothing is queued while connecting, so ctx ends that at once.
+	stop := context.AfterFunc(ctx, cancel)
+	conn, err := systemdconn.Connect(connCtx)
+	if !stop() {
+		if err == nil {
+			conn.Close()
+		}
+		return ctx.Err()
+	}
 	if err != nil {
 		return fmt.Errorf("connect to host systemd: %w", err)
 	}
 	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(adoptSettle, cancel) })()
 
 	done := make(chan string, 1)
 	if _, err := conn.StartTransientUnitContext(ctx, unit, "replace", list, done); err != nil {
 		return fmt.Errorf("start scope %s: %w", unit, err)
 	}
-	result, err := waitJob(ctx, conn, done)
+	result, err := waitJob(connCtx, conn, done)
 	switch {
 	case ctx.Err() != nil:
-		select {
-		case <-done:
-		case <-time.After(adoptSettle):
-		}
 		return ctx.Err()
 	case err != nil:
 		return fmt.Errorf("start scope %s: %w", unit, err)

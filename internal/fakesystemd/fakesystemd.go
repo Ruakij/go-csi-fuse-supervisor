@@ -35,25 +35,9 @@ type Fake struct {
 // must not run in parallel.
 func Start(t *testing.T, onJob func(*Fake)) *Fake {
 	t.Helper()
-	// Not t.TempDir, whose path can exceed what a unix socket allows.
-	dir, err := os.MkdirTemp("", "sd")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "private")
-	l, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	l := listen(t)
 	f := &Fake{conns: map[net.Conn]bool{}}
-	connect := systemdconn.Connect
-	systemdconn.Connect = func(ctx context.Context) (*systemd.Conn, error) { return dial(ctx, path) }
-	t.Cleanup(func() {
-		systemdconn.Connect = connect
-		_ = l.Close()
-		f.Drop()
-		_ = os.RemoveAll(dir)
-	})
+	t.Cleanup(f.Drop)
 	go func() {
 		for {
 			c, err := l.Accept()
@@ -67,6 +51,35 @@ func Start(t *testing.T, onJob func(*Fake)) *Fake {
 		}
 	}()
 	return f
+}
+
+// Mute is a systemd that takes connections and never answers on them.
+func Mute(t *testing.T) {
+	t.Helper()
+	listen(t)
+}
+
+// listen points the module at a socket of its own until the test ends.
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+	// Not t.TempDir, whose path can exceed what a unix socket allows.
+	dir, err := os.MkdirTemp("", "sd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "private")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := systemdconn.Connect
+	systemdconn.Connect = func(ctx context.Context) (*systemd.Conn, error) { return dial(ctx, path) }
+	t.Cleanup(func() {
+		systemdconn.Connect = connect
+		_ = l.Close()
+		_ = os.RemoveAll(dir)
+	})
+	return l
 }
 
 // dial is systemd.NewSystemdConnectionContext with the path of the socket.
