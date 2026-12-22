@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/Ruakij/go-csi-fuse-supervisor/internal/fakesystemd"
 	"github.com/Ruakij/go-csi-fuse-supervisor/pkg/scope"
 )
 
@@ -233,4 +234,25 @@ func waitProcessGone(t *testing.T, cmd *exec.Cmd) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("the process is still running")
+}
+
+func TestStartTimeoutCoversTheScope(t *testing.T) {
+	// The job finishes long after the timeout.
+	fakesystemd.Start(t, func(f *fakesystemd.Fake) {
+		time.Sleep(time.Second)
+		f.Finish()
+	})
+	scopes, err := scope.New(context.Background(), scope.Config{Prefix: "csi-x-", Lifetime: scope.Systemd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := sh(`exec sleep 300`, "unused")
+	_, err = Start(context.Background(), Config{
+		Cmd: cmd, MountPoint: "/unused", Ready: func(string) bool { return true },
+		Timeout: 100 * time.Millisecond, Scope: scopes, ID: "a",
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want a timeout", err)
+	}
+	waitProcessGone(t, cmd)
 }

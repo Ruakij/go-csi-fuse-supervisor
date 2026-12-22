@@ -38,8 +38,8 @@ type Config struct {
 	// that mounts something other than a FUSE file system, or does more before it
 	// serves, supplies its own check.
 	Ready func(mountPoint string) bool
-	// Timeout is how long the daemon has to become ready. Zero or less: no limit
-	// other than the context.
+	// Timeout is how long the move into the scope, and then the daemon becoming
+	// ready, may each take. Zero or less: no limit other than the context.
 	Timeout time.Duration
 	// Scope, if set, moves the daemon into the scope for ID. Without it, or when
 	// the manager is not [scope.Manager.Available], the daemon stays in the
@@ -126,7 +126,9 @@ func Start(ctx context.Context, cfg Config) (*Daemon, error) {
 	}
 
 	if cfg.Scope != nil {
-		if err := cfg.Scope.Adopt(ctx, cfg.ID, d.pid); err != nil {
+		adoptCtx, cancel := withTimeout(ctx, cfg.Timeout)
+		defer cancel()
+		if err := cfg.Scope.Adopt(adoptCtx, cfg.ID, d.pid); err != nil {
 			close(adopted)
 			return giveUp(err)
 		}
@@ -146,6 +148,14 @@ func Start(ctx context.Context, cfg Config) (*Daemon, error) {
 	}
 	succeeded <- true
 	return d, nil
+}
+
+// withTimeout is [context.WithTimeout], with no limit for zero or less.
+func withTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 // newMountReady returns the default Ready: a live mount, by isFUSE, whose device
