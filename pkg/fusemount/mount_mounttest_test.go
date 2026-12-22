@@ -343,6 +343,39 @@ func TestReplaceInNothingMounted(t *testing.T) {
 	}
 }
 
+// The replacement brings neither setuid files nor device nodes into the daemon,
+// writable or not.
+func TestReplaceInSetsNosuidNodev(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("readOnly=%v", readOnly), func(t *testing.T) {
+			tmp := t.TempDir()
+			fresh := filepath.Join(tmp, "fresh")
+			dir := filepath.Join(tmp, "dir")
+			hostTmpfs(t, fresh, "new")
+			if err := unix.Mknod(filepath.Join(fresh, "null"), unix.S_IFCHR|0o666, int(unix.Mkdev(1, 3))); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			pid := startNS(t, "plain")
+			if err := ReplaceIn(nsOf(t, pid), fresh, dir, readOnly); err != nil {
+				t.Fatal(err)
+			}
+			var st unix.Statfs_t
+			if err := unix.Statfs(inNS(pid, dir), &st); err != nil {
+				t.Fatal(err)
+			}
+			if want := int64(unix.ST_NOSUID | unix.ST_NODEV); st.Flags&want != want {
+				t.Errorf("mount flags = %#x, want nosuid and nodev", st.Flags)
+			}
+			if _, err := os.ReadFile(inNS(pid, filepath.Join(dir, "null"))); !errors.Is(err, unix.EACCES) {
+				t.Errorf("open a device node in the replacement = %v, want EACCES", err)
+			}
+		})
+	}
+}
+
 func TestReplaceInRefusals(t *testing.T) {
 	tmp := t.TempDir()
 	fresh := filepath.Join(tmp, "fresh")

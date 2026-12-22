@@ -74,7 +74,8 @@ Looking at and changing mounts.
   that hangs.
 - `ReplaceIn(ns, source, target, readOnly)` replaces the mount at `target`
   inside the mount namespace `ns` (an open `/proc/<pid>/ns/mnt`) with a clone of
-  the host path `source`, and leaves the process and every other mount alone.
+  the host path `source`, `nosuid` and `nodev`, and leaves the process and every
+  other mount alone.
   `target` is an absolute, clean path other than `/`, resolved from the root of
   the mount namespace, not from the root of a process. The mount that holds
   `target` must be private or slave: under a shared mount the clone would

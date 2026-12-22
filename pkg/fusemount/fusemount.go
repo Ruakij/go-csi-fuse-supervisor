@@ -103,7 +103,8 @@ func Bind(source, target string, readOnly bool) error { return bind(source, targ
 // consumers hold. The old mount at target is detached by path, which does not
 // walk into it, so a dead or hung FUSE mount there cannot hang the call. The
 // target must exist in the namespace. If attaching the clone fails after that,
-// the old mount is already detached and the error says so.
+// the old mount is already detached and the error says so. The clone is nosuid
+// and nodev, writable or not.
 //
 // The paths must be absolute, and target clean and not "/". target is resolved
 // from the root of the mount namespace, not from the root of a process in it,

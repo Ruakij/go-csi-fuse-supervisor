@@ -26,9 +26,11 @@ func replaceIn(ns *os.File, source, target string, readOnly bool) error {
 	}
 	// Private, as the clone would otherwise join the peer group of source and
 	// follow what happens to it on the host, in a namespace of another process.
-	attr := unix.MountAttr{Propagation: unix.MS_PRIVATE}
+	// nosuid and nodev, as Bind sets for a read-only tree: a replacement would
+	// otherwise drop what the mount it replaces had.
+	attr := unix.MountAttr{Attr_set: unix.MOUNT_ATTR_NOSUID | unix.MOUNT_ATTR_NODEV, Propagation: unix.MS_PRIVATE}
 	if readOnly {
-		attr.Attr_set = unix.MOUNT_ATTR_RDONLY
+		attr.Attr_set |= unix.MOUNT_ATTR_RDONLY
 	}
 	fd, err := cloneTree(source, attr)
 	if err != nil {
